@@ -332,7 +332,8 @@ def _paginate(images, output_pdf_path, title=None, line_gap=0, tab_size=None):
     for img, (page_index, y) in zip(scaled, positions):
         pages[page_index].paste(img, (MARGIN, y))
 
-    pages[0].save(output_pdf_path, save_all=True, append_images=pages[1:])
+    # resolution makes the PDF page A4 (pixels / DPI); Pillow assumes 72 DPI.
+    pages[0].save(output_pdf_path, save_all=True, append_images=pages[1:], resolution=PAGE_DPI)
 
 def images_to_pdf_a4(image_paths, output_pdf_path, left_crop_fraction=0.0,
                      title=None, line_gap=0, tab_size=None):

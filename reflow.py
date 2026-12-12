@@ -20,6 +20,8 @@ STAFF_COVER = 0.5        # share of a row a staff line must span
 BAR_COVER = 0.95         # share of a staff a bar line must span
 MAX_BAR_WIDTH = 0.012    # wider "bar lines" are something else (a highlight)
 MAX_LINE_THICKNESS = 14  # px; taller horizontal bands are text, not staff lines
+FAINT_SHARE = 0.6        # strokes weaker than this share of a line's strongest are faint
+MAX_FAINT_EDGE = 0.25    # trim at most this share of a line from each end
 MIN_FILL = 0.6           # rows filled less than this are not stretched
 MIN_BREAK_FILL = 0.6     # a row may end at a bar line only past this share
 
@@ -54,13 +56,16 @@ def _staff_groups(lines_mask):
 def analyse(image):
     """Column flags for one line: which columns are blank, which are bar lines.
 
-    Returns ``(blank, bar, top_line, spacing)``. A blank column holds nothing
-    but staff lines; a bar line spans every staff from top to bottom line.
+    Returns ``(blank, bar, top_line, spacing, strong)``. A blank column holds
+    nothing but staff lines; a bar line spans every staff from top to bottom
+    line; a strong column holds a stroke drawn at full contrast, unlike the
+    faded preview of the next bar some videos show at the edge.
     ``top_line`` is the row of the first staff line (None if no staff is found)
     and ``spacing`` the gap between staff lines, used to size what stays blank.
     """
     gray = cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2GRAY)
-    ink = (notation(_stretched(gray)) > INK_LEVEL).astype(np.uint8)
+    response = notation(_stretched(gray))
+    ink = (response > INK_LEVEL).astype(np.uint8)
     width = ink.shape[1]
 
     # Staff lines: long horizontal runs, bridging the gaps digits and the dashes
@@ -79,6 +84,8 @@ def analyse(image):
     glyphs = ink & (1 - cv2.dilate(lines, np.ones((3, 1), np.uint8)))
     glyphs = cv2.morphologyEx(glyphs, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
     blank = glyphs.sum(axis=0) < 2
+    contrast = (response * glyphs).max(axis=0).astype(np.float32)
+    strong = contrast >= FAINT_SHARE * max(1.0, float(np.percentile(contrast, 95)))
 
     bar = np.zeros(width, bool)
     if groups and spacing:
@@ -98,7 +105,7 @@ def analyse(image):
         # A real bar line is a thin stroke; drop wide runs (highlight boxes).
         bar = _drop_wide_runs(bar, int(MAX_BAR_WIDTH * width))
     top_line = groups[0][0] if groups else None
-    return blank, bar, top_line, spacing
+    return blank, bar, top_line, spacing, strong
 
 
 def _runs(flags):
@@ -134,15 +141,16 @@ class _Strip:
 
     def __init__(self, images):
         info = [analyse(img) for img in images]
-        spacings = [s for _, _, _, s in info if s]
+        spacings = [i[3] for i in info if i[3]]
         self.spacing = float(np.median(spacings)) if spacings else None
-        tops = [t for _, _, t, _ in info if t is not None]
+        tops = [i[2] for i in info if i[2] is not None]
         target_top = int(np.median(tops)) if tops else None
         height = max(img.height for img in images)
 
         pixels, blank, bar = [], [], []
-        for img, (b, r, top, _s) in zip(images, info):
+        for img, (b, r, top, _s, strong) in zip(images, info):
             a = np.asarray(img.convert("RGB"))
+            a, b, r = self._trim_faint_edges(a, b, r, strong)
             fill = np.median(np.concatenate([a[0], a[-1]]), axis=0).astype(np.uint8)
             if a.shape[0] < height:
                 pad = np.empty((height - a.shape[0], a.shape[1], 3), np.uint8)
@@ -160,6 +168,27 @@ class _Strip:
         self.pixels = np.hstack(pixels)
         self.blank = np.concatenate(blank)
         self.bar = np.concatenate(bar)
+
+    def _trim_faint_edges(self, pixels, blank, bar, strong):
+        """Cuts faint ends off a capture: a greyed preview of the next bar on
+        the right, a greyed bar number on the left. The next capture shows
+        that bar again at full contrast, so keeping it would print it twice."""
+        cols = np.flatnonzero(strong)
+        if cols.size == 0:
+            return pixels, blank, bar
+        margin = int(round(0.6 * self.spacing)) if self.spacing else 12
+        width = strong.size
+        start = max(0, int(cols[0]) - margin)
+        end = min(width, int(cols[-1]) + 1 + margin)
+        # Keep a bar line that closes the last bar just past the margin.
+        closing = np.flatnonzero(bar[end:min(width, end + 2 * margin)])
+        if closing.size:
+            end += int(closing[-1]) + 1
+        if start > MAX_FAINT_EDGE * width:
+            start = 0
+        if end < (1 - MAX_FAINT_EDGE) * width:
+            end = width
+        return pixels[:, start:end], blank[start:end], bar[start:end]
 
     def _squeeze(self, pixels, blank, bar):
         """Shortens every blank stretch longer than one staff-line gap."""
