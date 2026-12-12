@@ -79,6 +79,9 @@ class _YtdlpLogger:
     def error(self, msg):
         self._log(str(msg))
 
+# Player clients to retry with when yt-dlp's defaults cannot read a video.
+FALLBACK_CLIENTS = ['tv', 'ios', 'web_safari', 'android', 'web']
+
 def download_youtube_video(url, output_path, log=print, on_progress=None,
                            max_video_seconds=MAX_VIDEO_SECONDS,
                            max_download_seconds=MAX_DOWNLOAD_SECONDS):
@@ -123,34 +126,55 @@ def download_youtube_video(url, output_path, log=print, on_progress=None,
         'socket_timeout': 30,   # fail fast on a dead/stalled connection
         'retries': 5,
         'fragment_retries': 5,
-        # Pull formats from several YouTube player clients. When one client's
-        # media URL is blocked (HTTP 403, PO-token gated, throttled), others
-        # often still serve the video, so this avoids many "Forbidden" failures.
-        'extractor_args': {'youtube': {'player_client': ['tv', 'ios', 'web_safari', 'android', 'web']}},
         'logger': _YtdlpLogger(log),
         'progress_hooks': [hook],
     }
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        # 1) Probe metadata (no download) to enforce the length limit up front.
+
+    # 1) Probe metadata (no download) to enforce the length limit up front.
+    # yt-dlp's own default player clients come first: its maintainers retune
+    # them whenever YouTube changes, and the app auto-updates yt-dlp, so the
+    # defaults are the set most likely to work today. A pinned client list
+    # goes stale -- in Dec 2026 it failed with "The page needs to be reloaded"
+    # while the defaults worked. The old list is kept only as a fallback.
+    info, client_args = None, None
+    for client_args in (None, FALLBACK_CLIENTS):
+        opts = dict(ydl_opts)
+        if client_args:
+            opts['extractor_args'] = {'youtube': {'player_client': client_args}}
         try:
-            info = ydl.extract_info(url, download=False)
+            with yt_dlp.YoutubeDL(opts) as probe:
+                info = probe.extract_info(url, download=False)
+            break
         except yt_dlp.utils.DownloadError as e:
+            if client_args is None:
+                log(f"Retrying with other YouTube clients ({e})")
+                continue
             log(f"Could not read video info: {e}")
             raise
-        _validate_video(info, max_video_seconds)
+    _validate_video(info, max_video_seconds)
 
-        # 2) Download, aborting if it runs past the time limit.
+    if client_args:
+        ydl_opts['extractor_args'] = {'youtube': {'player_client': client_args}}
+
+    # 2) Download, aborting if it runs past the time limit. YouTube sometimes
+    # answers one media request with HTTP 403 and the next with the file, so a
+    # failed download gets one more try with freshly extracted URLs.
+    for attempt in (1, 2):
         try:
-            info = ydl.extract_info(url, download=True)
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+                return ydl.prepare_filename(info), info.get('title')
         except Exception as e:
             if timed_out['v']:
                 raise TimeoutError(
                     f"The download took longer than {max_download_seconds // 60} minutes and was "
                     f"stopped. Try a shorter video or check your internet connection.")
+            if attempt == 1 and isinstance(e, yt_dlp.utils.DownloadError):
+                log(f"Download failed, trying once more ({e})")
+                last['pct'], start['t'] = -1.0, None
+                continue
             log(f"Download error: {e}")
             raise
-        video_path = ydl.prepare_filename(info)
-        return video_path, info.get('title')
 
 def download(main_directory, youtube_url, log=print, on_progress=None):
     video_path, title = download_youtube_video(youtube_url, main_directory, log=log, on_progress=on_progress)
