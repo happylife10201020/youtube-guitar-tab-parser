@@ -947,7 +947,28 @@ def _downloadtest():
         shutil.rmtree(work, ignore_errors=True)
 
 
+def _updatetest():
+    """Diagnostic: `--updatetest` asks GitHub for the latest release over the
+    same HTTPS path the update check uses, and prints the reply or the error."""
+    from urllib.request import Request
+    import json
+    import net
+    try:
+        request = Request(app_update.LATEST_RELEASE_URL, headers={
+            "User-Agent": app_update.USER_AGENT,
+            "Accept": "application/vnd.github+json"})
+        with net.urlopen(request, timeout=app_update.CHECK_TIMEOUT) as response:
+            tag = json.load(response).get("tag_name")
+    except Exception as exc:
+        print(f"update check failed: {exc}")
+        return 2
+    print(f"update check ok: running v{APP_VERSION}, latest release {tag}")
+    return 0
+
+
 if __name__ == "__main__":
+    if "--updatetest" in sys.argv:
+        sys.exit(_updatetest())
     if "--selftest" in sys.argv:
         sys.exit(_selftest())
     if "--downloadtest" in sys.argv:

@@ -25,7 +25,9 @@ import shutil
 import sys
 import threading
 import zipfile
-from urllib.request import urlopen, Request
+from urllib.request import Request
+
+from net import urlopen
 
 APP_NAME = "GuitarTabParser"
 PYPI_JSON_URL = "https://pypi.org/pypi/yt-dlp/json"

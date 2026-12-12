@@ -28,7 +28,9 @@ import sys
 import tempfile
 import threading
 import zipfile
-from urllib.request import urlopen, Request
+from urllib.request import Request
+
+from net import urlopen
 
 from version import APP_VERSION
 
