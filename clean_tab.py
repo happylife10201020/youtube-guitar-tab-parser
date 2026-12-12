@@ -56,6 +56,52 @@ def notation_energy(notation_image):
     """
     return np.mean(notation_image > 30)
 
+# A frame whose notation covers at least this fraction of the crop is tab.
+MIN_NOTATION_ENERGY = 0.03
+# Below that, a frame still counts as tab if it shows this many long horizontal
+# lines (tab strings) and at least this share of the video's typical energy.
+MIN_STAFF_LINES = 2
+FAINT_ENERGY_SHARE = 0.5
+
+def _stretched(gray_image):
+    """`gray_image` with its 1st-99th percentile range stretched to 0-255."""
+    lo, hi = np.percentile(gray_image, (1, 99))
+    if hi - lo < 1:
+        return gray_image
+    out = (gray_image.astype(np.float32) - lo) * (255.0 / (hi - lo))
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+def staff_line_count(gray_image, min_cover=0.6):
+    """How many long horizontal lines (tab strings) the crop shows.
+
+    Tab is drawn on lines that run across most of the crop; a title card, an
+    end screen or plain video footage has none. Thin, light-grey staff lines on a
+    white panel barely register in `notation_energy` -- some videos sit below
+    MIN_NOTATION_ENERGY on every page -- so this looks at a contrast-stretched
+    copy, which also keeps a page that is fading out readable. Small gaps that
+    digits and dashes leave in a line are bridged before measuring how much of
+    each row is covered.
+    """
+    strokes = (notation(_stretched(gray_image)) > 30).astype(np.uint8)
+    strokes = cv2.morphologyEx(strokes, cv2.MORPH_CLOSE,
+                               cv2.getStructuringElement(cv2.MORPH_RECT, (61, 1)))
+    rows = strokes.mean(axis=1) >= min_cover
+    return int(np.count_nonzero(rows[1:] & ~rows[:-1]) + (1 if rows[0] else 0))
+
+def tab_frame_flags(energies, staff_lines):
+    """Which frames hold tab, from each frame's energy and staff-line count.
+
+    Anything at MIN_NOTATION_ENERGY or above counts, as it always has. A fainter
+    frame counts when it shows MIN_STAFF_LINES or more tab strings and at least
+    FAINT_ENERGY_SHARE of the median energy of the frames that do -- enough to
+    keep thin-lined tab and a last page caught mid-fade, while title cards and
+    end screens (no strings) and an almost fully faded frame stay out.
+    """
+    with_lines = [e for e, n in zip(energies, staff_lines) if n >= MIN_STAFF_LINES]
+    floor = FAINT_ENERGY_SHARE * float(np.median(with_lines)) if with_lines else 1.0
+    return [e >= MIN_NOTATION_ENERGY or (n >= MIN_STAFF_LINES and e >= floor)
+            for e, n in zip(energies, staff_lines)]
+
 def ncc(a, b):
     """Normalized cross-correlation of two equally shaped arrays, in [-1, 1]."""
     a = a.ravel().astype(np.float64)
@@ -330,7 +376,7 @@ def is_scrolling(notations, min_fraction=0.5, max_samples=40):
 
 def make_scrolling_pdf(frames, output_pdf_path, title=None, line_gap=0):
     """Stitches a continuously-scrolling tab into one long strip, then slices it
-    into page-width lines. ``frames`` is a list of (path, notation, energy)."""
+    into page-width lines. ``frames`` is a list of (path, notation, is_tab)."""
     paths = [f[0] for f in frames]
     notations = [f[1] for f in frames]
 
@@ -390,12 +436,10 @@ def dedup_threshold(notations):
 def make_paged_pdf(frames, output_pdf_path, overlap_fraction,
                    title=None, line_gap=0):
     """De-duplicates page-style tab lines and compiles them into a PDF.
-    ``frames`` is a list of (path, notation, energy)."""
-    MIN_NOTATION_ENERGY = 0.03
-
+    ``frames`` is a list of (path, notation, is_tab)."""
     # Skip blank frames (intros, fades) up front so they neither become pages nor
     # skew the noise floor used to pick the de-duplication threshold.
-    content = [(path, nt) for path, nt, energy in frames if energy >= MIN_NOTATION_ENERGY]
+    content = [(path, nt) for path, nt, is_tab in frames if is_tab]
 
     # De-duplication compares the notation-only image (see `notation`): identical
     # lines score ~0 and genuine line changes score far above this threshold,
@@ -444,20 +488,23 @@ def make_pdf(main_directory, overlap_fraction=None, title=None, line_gap=0):
         print("No image files found in the 'tabs' directory.")
         return
 
-    MIN_NOTATION_ENERGY = 0.03
-
-    # Analyse every frame once: background-suppressed notation + how much tab it holds.
-    frames = []
+    # Analyse every frame once: background-suppressed notation, how much tab it
+    # holds, and how many tab strings it shows.
+    paths, notations, energies, staff_lines = [], [], [], []
     for path in imp_files:
         gray = _scaled(path, cv2.IMREAD_GRAYSCALE)
         if gray is None:
             continue
         cur_notation = notation(gray)
-        frames.append((path, cur_notation, notation_energy(cur_notation)))
+        paths.append(path)
+        notations.append(cur_notation)
+        energies.append(notation_energy(cur_notation))
+        staff_lines.append(staff_line_count(gray))
+    frames = list(zip(paths, notations, tab_frame_flags(energies, staff_lines)))
 
     # Drop blank frames at the very start/end (intro, outro, fade to black) so
     # they neither become pages nor break scroll-shift measurement.
-    content = [i for i, f in enumerate(frames) if f[2] >= MIN_NOTATION_ENERGY]
+    content = [i for i, f in enumerate(frames) if f[2]]
     if not content:
         print("No tab content found in the frames.")
         return

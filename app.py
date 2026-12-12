@@ -20,6 +20,7 @@ import tempfile
 import threading
 import traceback
 import shutil
+import webbrowser
 
 try:
     import winsound  # Windows only; used for the "your turn" chime
@@ -364,6 +365,26 @@ class RegionSelector(tk.Toplevel):
         self.destroy()
 
 
+def set_window_icon(root):
+    """Puts the app icon on the window and taskbar.
+
+    A packaged macOS app already gets its Dock icon from the bundle's .icns, so
+    only source runs on macOS need this; Windows and Linux always do, or Tk
+    shows its own feather icon. The image ships next to the code when frozen.
+    """
+    if sys.platform == "darwin" and getattr(sys, "frozen", False):
+        return
+    base = getattr(sys, "_MEIPASS", None) or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "assets", "icon")
+    # app.png keeps macOS's icon margin, so the Dock shows it at the usual size.
+    name = "app.png" if sys.platform == "darwin" else "window.png"
+    try:
+        root._icon_image = tk.PhotoImage(file=os.path.join(base, name))  # keep a ref
+        root.iconphoto(True, root._icon_image)
+    except (tk.TclError, OSError):
+        pass   # no icon is better than no app
+
+
 class _GuiLog:
     """File-like object that forwards writes to the GUI log, thread-safely."""
 
@@ -389,6 +410,7 @@ class App(tk.Tk):
         super().__init__()
         self.title(f"YouTube Guitar Tab Parser v{APP_VERSION}"
                    + ("" if IS_RELEASE else " (dev)"))
+        set_window_icon(self)
         if IS_RELEASE:
             self.geometry("640x300")   # no Details box, so a shorter window
             self.minsize(560, 260)
@@ -459,15 +481,19 @@ class App(tk.Tk):
             self.log_text.configure(yscrollcommand=scroll.set)
             frm.rowconfigure(10, weight=1)
 
-        # Appears only once a newer release has been downloaded and is ready.
+        # Footer: the version, update news, and a button to check now. The button
+        # becomes "Restart to update" once a new version is downloaded, or
+        # "Open download page" when this copy cannot replace itself.
         self._pending_update = None
+        self._show_update_news = False   # startup check stays quiet unless it finds one
         self.update_bar = ttk.Frame(frm)
         self.update_bar.grid(row=11, column=0, columnspan=3, sticky="ew", pady=(8, 0))
-        self.update_bar.grid_remove()
-        self.update_label = ttk.Label(self.update_bar, text="", foreground="#1c7ed6")
+        self.update_label = ttk.Label(self.update_bar, text=f"v{APP_VERSION}",
+                                      foreground="#868e96")
         self.update_label.pack(side="left")
-        ttk.Button(self.update_bar, text="Restart to update",
-                   command=self._apply_update).pack(side="right")
+        self.update_btn = ttk.Button(self.update_bar, text="Check for updates",
+                                     command=self._check_updates)
+        self.update_btn.pack(side="right")
 
         frm.columnconfigure(0, weight=1)
 
@@ -482,7 +508,9 @@ class App(tk.Tk):
         # Same idea for the app itself, but only for release builds: a dev build
         # must not be swapped for a release one behind the developer's back.
         app_update.start_background_check(self._on_update_ready, log=print,
-                                          enabled=IS_RELEASE)
+                                          enabled=IS_RELEASE,
+                                          on_status=self._on_update_status)
+        self._fit_height(grow_only=True)   # make room for the footer row
 
     # ---- optional settings (collapsed by default) ----
     def _build_options(self, parent):
@@ -590,20 +618,64 @@ class App(tk.Tk):
             self.options_btn.config(text="▸ Options")
         self._fit_height()
 
-    def _fit_height(self):
+    def _fit_height(self, grow_only=False):
         """Grow or shrink the window so a toggled section is fully visible."""
         self.update_idletasks()
-        width = self.winfo_width() or self.winfo_reqwidth()
-        self.geometry(f"{width}x{self.winfo_reqheight()}")
+        width = self.winfo_width()
+        if width <= 1:                     # not on screen yet
+            width = int(self.geometry().split("x")[0])
+        height = self.winfo_reqheight()
+        if grow_only:
+            current = self.winfo_height()
+            if current <= 1:
+                current = int(self.geometry().split("x")[1].split("+")[0])
+            height = max(height, current)
+        self.geometry(f"{width}x{height}")
 
     # ---- app self-update ----
+    UPDATE_COLORS = {"uptodate": "#2f9e44", "available": "#1c7ed6",
+                     "error": "#e03131"}
+
+    def _check_updates(self):
+        """The footer button: check now, or open the download page."""
+        if self.update_btn.cget("text") == "Open download page":
+            webbrowser.open(app_update.RELEASES_PAGE_URL)
+            return
+        self._show_update_news = True
+        self.update_btn.config(state="disabled")
+        # Only release builds install updates; a dev build or a source run
+        # just reports what is out there.
+        app_update.check_for_update(self._on_update_status, self._on_update_ready,
+                                    log=print, allow_install=IS_RELEASE)
+
+    def _on_update_status(self, kind, message):
+        """Called from the updater thread at each step of a check."""
+        def show():
+            if self._pending_update:
+                return                     # "ready to install" already showing
+            # The startup check speaks up only once it has found something;
+            # a click on the button shows every step, failures included.
+            if not self._show_update_news and kind not in ("downloading", "available"):
+                return
+            self._show_update_news = True  # once shown, its outcome is shown too
+            self.update_label.config(text=message,
+                                     foreground=self.UPDATE_COLORS.get(kind, "#868e96"))
+            if kind == "available":
+                self.update_btn.config(text="Open download page", state="normal")
+            elif kind in ("uptodate", "error"):
+                self.update_btn.config(text="Check for updates", state="normal")
+            else:                          # checking, downloading, busy
+                self.update_btn.config(state="disabled")
+        self.after(0, show)
+
     def _on_update_ready(self, version, new_app_path):
         """Called from the updater thread once the new version is on disk."""
         def show():
             self._pending_update = new_app_path
-            self.update_label.config(text=f"Version {version} is ready.")
-            self.update_bar.grid()
-            self._fit_height()
+            self.update_label.config(text=f"Version {version} is ready.",
+                                     foreground="#1c7ed6")
+            self.update_btn.config(text="Restart to update", state="normal",
+                                   command=self._apply_update)
         self.after(0, show)
 
     def _apply_update(self):

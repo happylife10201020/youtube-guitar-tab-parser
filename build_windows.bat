@@ -50,6 +50,8 @@ if exist "%BUILDDIR%" rmdir /s /q "%BUILDDIR%"
 mkdir "%BUILDDIR%\src"
 copy /y *.py "%BUILDDIR%\src\" >nul
 copy /y "build_assets\ytdlp.whl" "%BUILDDIR%\src\ytdlp.whl" >nul
+copy /y "assets\icon\app.ico" "%BUILDDIR%\src\app.ico" >nul
+copy /y "assets\icon\window.png" "%BUILDDIR%\src\window.png" >nul
 
 REM The full standard library goes in as hidden imports: the runtime-loaded
 REM yt-dlp (any future version) may need stdlib modules the app itself never
@@ -58,8 +60,10 @@ for /f "delims=" %%A in ('python -c "import sys; skip={'antigravity','this','idl
 
 pushd "%BUILDDIR%\src"
 python -m PyInstaller --noconfirm --onefile --windowed --name %NAME% ^
+  --icon "%BUILDDIR%\src\app.ico" ^
   --exclude-module yt_dlp ^
   --add-data "%BUILDDIR%\src\ytdlp.whl;." ^
+  --add-data "%BUILDDIR%\src\window.png;." ^
   --collect-all certifi ^
   --collect-all requests ^
   --collect-all urllib3 ^

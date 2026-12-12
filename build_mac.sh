@@ -61,6 +61,7 @@ STDLIB_HIDDEN=$(python3 -c "import sys; skip={'antigravity','this','idlelib','tu
 # that as "it didn't open" and keep double-clicking, which starts more copies
 # and makes it worse. onedir starts immediately.
 python3 -m PyInstaller --noconfirm --onedir --windowed --name "$NAME" \
+  --icon assets/icon/app.icns \
   --exclude-module yt_dlp \
   --add-data "build_assets/ytdlp.whl:." \
   --collect-all certifi \

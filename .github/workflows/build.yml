@@ -139,9 +139,12 @@ jobs:
           # every launch -- many seconds with no visible sign the app is
           # starting, which reads as "it didn't open". onedir starts at once.
           MODE="--onedir"; [[ "$RUNNER_OS" == "Windows" ]] && MODE="--onefile"
+          ICON="assets/icon/app.icns"; [[ "$RUNNER_OS" == "Windows" ]] && ICON="assets/icon/app.ico"
           python -m PyInstaller --noconfirm $MODE --windowed --name "${{ steps.mode.outputs.name }}" \
+            --icon "$ICON" \
             --exclude-module yt_dlp \
             --add-data "build_assets/ytdlp.whl${SEP}." \
+            --add-data "assets/icon/window.png${SEP}." \
             --collect-all certifi \
             --collect-all requests \
             --collect-all urllib3 \

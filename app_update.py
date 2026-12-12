@@ -8,7 +8,8 @@ three steps:
    swallowed: an update check must never get in the way of using the app.
 2. Download that platform's asset and unpack it into a staging folder. This
    runs in the background right after the check, so by the time the user
-   notices the "update ready" button the bytes are already on disk.
+   notices the "update ready" button the bytes are already on disk. The check
+   runs at startup and again whenever the user clicks "Check for updates".
 3. On the user's go-ahead, write a tiny helper script, hand it the app's PID,
    and exit. The helper waits for this process to die, swaps the new app over
    the old one, and relaunches it.
@@ -249,28 +250,61 @@ def apply_update(new_app_path, log=print):
     log("Restarting to finish the update...")
 
 
-def start_background_check(on_ready, log=print, enabled=True):
-    """Checks for a newer release and pre-downloads it, off the UI thread.
+# One check at a time: the startup check and a click on "Check for updates"
+# must not download the same release twice.
+_check_lock = threading.Lock()
 
-    `on_ready(version, new_app_path)` runs only when an update is downloaded
-    and ready to install. Everything else stays silent in the log.
+
+def check_for_update(on_status, on_ready, log=print, allow_install=True):
+    """Checks GitHub for a newer release off the UI thread, reporting each step.
+
+    ``on_status(kind, message)`` is called with kind "checking", "uptodate",
+    "available" (newer, but this copy cannot replace itself), "downloading",
+    "error" or "busy" (another check is running). ``on_ready(version,
+    new_app_path)`` runs once a downloaded update is ready to install. Both are
+    called from a worker thread. Returns False if a check was already running.
     """
-    if not enabled or not can_self_update():
-        return
+    if not _check_lock.acquire(blocking=False):
+        on_status("busy", "Already checking for updates...")
+        return False
+    install = allow_install and can_self_update()
 
     def work():
         try:
+            on_status("checking", "Checking for updates...")
             release = fetch_latest()
             if not release:
+                log("Update check failed: could not read the latest release.")
+                on_status("error", "Could not check for updates. Try again later.")
                 return
-            if not is_newer(release["version"]):
+            version = release["version"]
+            if not is_newer(version):
                 log(f"Up to date (v{APP_VERSION}).")
+                on_status("uptodate", f"Up to date (v{APP_VERSION}).")
                 return
-            log(f"Version {release['version']} is available.")
-            new_app = stage_update(release, log=log)
-            log(f"Version {release['version']} is ready to install.")
-            on_ready(release["version"], new_app)
+            log(f"Version {version} is available.")
+            if not install:
+                on_status("available", f"Version {version} is available.")
+                return
+            on_status("downloading", f"Downloading version {version}...")
+            new_app = stage_update(
+                release, log=log,
+                on_progress=lambda pct: on_status(
+                    "downloading", f"Downloading version {version}... {pct}%"))
+            log(f"Version {version} is ready to install.")
+            on_ready(version, new_app)
         except Exception as exc:
-            log(f"Update check skipped: {exc}")
+            log(f"Update failed: {exc}")
+            on_status("error", "Could not download the update. Try again later.")
+        finally:
+            _check_lock.release()
 
     threading.Thread(target=work, daemon=True).start()
+    return True
+
+
+def start_background_check(on_ready, log=print, enabled=True, on_status=None):
+    """The automatic check at startup: only for copies that can update themselves."""
+    if not enabled or not can_self_update():
+        return
+    check_for_update(on_status or (lambda kind, message: None), on_ready, log=log)

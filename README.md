@@ -27,7 +27,7 @@ A small page preview next to the settings updates as you type or drag, and shows
 
 ### Updates
 
-The app checks GitHub for a newer release on startup and downloads it in the background. When it is ready, a "Restart to update" button appears at the bottom of the window; nothing is replaced until you click it. If the check or download fails, the app just carries on.
+The app checks GitHub for a newer release on startup and downloads it in the background. To check again without restarting, click "Check for updates" at the bottom of the window. When a new version is ready, that button turns into "Restart to update"; nothing is replaced until you click it. If the check or download fails, the app just carries on.
 
 Updating needs write access to where the app is installed. A macOS app still running from a read-only Gatekeeper copy will not update itself -- move it to Applications first.
 
@@ -85,6 +85,10 @@ If a line truly needs Korean, put `allow-hangul` on it.
 YouTube changes often, and yt-dlp releases fixes just as often. A copy frozen into the app would go stale, so the app does not freeze it. The build ships yt-dlp as a wheel file. On first run the wheel is unpacked into the app data folder and loaded from there. On every start, a background check asks PyPI for a newer version and downloads it; the next start uses it.
 
 App data folder: `~/Library/Application Support/GuitarTabParser` on macOS, `%LOCALAPPDATA%\GuitarTabParser` on Windows.
+
+### App icon
+
+The icon is drawn by `tools/make_icon.py`, which writes `assets/icon/` (`app.icns` for macOS, `app.ico` for Windows, `window.png` for the window). Edit the script and run it from the repo root to change the icon; the `.icns` step needs macOS.
 
 ### Build by hand
 
