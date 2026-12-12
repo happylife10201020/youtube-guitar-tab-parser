@@ -18,12 +18,14 @@ macOS: run `GuitarTabParser.app`. If macOS blocks it, control-click the app and 
 
 ### Options
 
-Click Options to open two settings. Both are optional and off by default.
+Click Options to open these settings.
 
-- Song title: printed once at the top of the first page. Leave it empty for no title.
-- Line spacing: blank space between tab lines, 0-20 mm. Useful when you want room to write fingerings.
+- Song title: printed at the top of every page. Leave it empty for no title. Pages are numbered (for example 2/5) whenever there is more than one.
+- Line spacing: blank space between tab lines, 0-20 mm. Useful when you want room to write fingerings. Off by default.
+- Fit more bars on a line (on by default): shrinks the empty space between notes, so busy bars keep their spacing and sparse bars get shorter, then joins the captures end to end and breaks rows at bar lines. The captured images are only cut and joined, never redrawn, so nothing can be misread. Untick it to get one capture per line at full width, as before.
+- Tab size (2-5 mm, default 3): the gap between tab strings when packing is on. Tab drawn larger than this, which some videos do, is scaled down to it; smaller tab is never enlarged.
 
-A small page preview next to the settings updates as you type or drag, and shows how many lines fit on the first page. Before a video is cropped it draws sample lines; after a crop it uses that video's real line height. A title too long for the page is shrunk to fit.
+A small page preview next to the settings updates as you type or drag, and shows how many lines fit on the first page. Before a video is cropped it draws sample lines; after a crop it uses that video's real line height, scaled for the tab size. A title too long for the page is shrunk to fit.
 
 ### Updates
 
@@ -133,7 +135,7 @@ python main.py "<youtube_url>" <output_dir>
 
 `--overlap <0-1>` sets how much of each line to trim as overlap. Leave it out to auto-detect; pass 0 to turn trimming off.
 
-`--title "<song name>"` prints a title on the first page, and `--line-spacing <mm>` adds blank space between lines -- the same two settings the GUI puts under Options.
+`--title "<song name>"` prints a title on every page, `--line-spacing <mm>` adds blank space between lines, `--tab-size <mm>` sets the string gap used for packing (default 3), and `--no-pack` prints one capture per line -- the same settings the GUI puts under Options.
 
 ## License
 

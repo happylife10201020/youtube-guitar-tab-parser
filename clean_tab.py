@@ -183,10 +183,11 @@ A4_WIDTH, A4_HEIGHT = 2480, 3508
 MARGIN = 100
 CONTENT_WIDTH = A4_WIDTH - 2 * MARGIN
 
-# Title drawn at the top of the first page, in pixels at 300 DPI.
-TITLE_SIZE = 90       # roughly 22pt
-TITLE_MIN_SIZE = 40   # a long title shrinks down to this before it may clip
-TITLE_GAP = 60        # blank space between the title and the first tab line
+# Title drawn at the top of every page, in pixels at 300 DPI.
+TITLE_SIZE = 64       # roughly 15pt
+TITLE_MIN_SIZE = 36   # a long title shrinks down to this before it may clip
+TITLE_GAP = 40        # blank space between the title and the first tab line
+PAGE_NUMBER_SIZE = 36 # "2/5", in the bottom margin
 
 # Fonts that can draw a song title, Korean included -- titles come from YouTube,
 # so ASCII-only fonts would turn them into boxes. First match wins; the bundled
@@ -251,7 +252,7 @@ def _draw_title(page, title):
 def place_lines(heights, first_top=MARGIN, line_gap=0):
     """Where each line lands: one (page index, y) pair per height, in order.
 
-    ``first_top`` is where the first page's content starts (lower when a title
+    ``first_top`` is where every page's content starts (lower when a title
     sits above it). ``line_gap`` is blank space between lines; it is never added
     above the first line on a page, so pages keep a flush top. This is the single
     source of truth for page layout -- the PDF writer and the preview both use it.
@@ -260,8 +261,8 @@ def place_lines(heights, first_top=MARGIN, line_gap=0):
     page, y, first_on_page = 0, first_top, True
     for height in heights:
         gap = 0 if first_on_page else line_gap
-        if y + gap + height > A4_HEIGHT - MARGIN:
-            page, y, gap = page + 1, MARGIN, 0
+        if y + gap + height > A4_HEIGHT - MARGIN and not first_on_page:
+            page, y, gap = page + 1, first_top, 0
         placed.append((page, y + gap))
         y += gap + height
         first_on_page = False
@@ -284,12 +285,22 @@ def preview_first_page(line_height, title=None, line_gap=0):
     placed = place_lines([line_height] * capacity, first_top=top, line_gap=line_gap)
     return title_box, [y for page, y in placed if page == 0]
 
-def _paginate(images, output_pdf_path, title=None, line_gap=0):
+def _draw_page_number(page, number, total):
+    font = _load_font(PAGE_NUMBER_SIZE)
+    text = f"{number}/{total}"
+    width, height, top = _text_size(_MEASURE, text, font)
+    y = A4_HEIGHT - MARGIN + (MARGIN - height) // 2 - top
+    ImageDraw.Draw(page).text((A4_WIDTH - MARGIN - width, y), text, fill=(110, 110, 110), font=font)
+
+def _paginate(images, output_pdf_path, title=None, line_gap=0, tab_size=None):
     """Stacks PIL images top-to-bottom onto A4 pages, starting a new page on overflow.
 
-    ``title``, when given, is printed once at the top of the first page.
-    ``line_gap`` is blank space (in 300-DPI pixels) inserted between lines; see
-    ``place_lines`` for the layout rules.
+    ``title``, when given, is printed at the top of every page, and every page
+    of a multi-page PDF is numbered. ``line_gap`` is blank space (in 300-DPI
+    pixels) inserted between lines; see ``place_lines`` for the layout rules.
+    With ``tab_size`` the captured lines are first packed into full rows and
+    tab drawn larger than that staff-line gap is scaled down (see reflow.py);
+    without it every captured line is one row, as before.
     """
     if not images:
         print("No images to generate PDF.")
@@ -302,27 +313,36 @@ def _paginate(images, output_pdf_path, title=None, line_gap=0):
             scale = CONTENT_WIDTH / img.width
             img = img.resize((int(img.width * scale), int(img.height * scale)), Image.LANCZOS)
         scaled.append(img)
+    if tab_size:
+        from reflow import reflow_lines   # reflow builds on this module
+        scaled = reflow_lines(scaled, CONTENT_WIDTH, line_spacing=tab_size)
 
-    pages = [Image.new('RGB', (A4_WIDTH, A4_HEIGHT), 'white')]
-    top = _draw_title(pages[0], title) if title else MARGIN
-
+    top = MARGIN
+    if title:
+        _font, _size, _width, height, _top = _fit_title(title)
+        top = MARGIN + height + TITLE_GAP
     positions = place_lines([img.height for img in scaled], first_top=top, line_gap=line_gap)
+    total = positions[-1][0] + 1
+    pages = [Image.new('RGB', (A4_WIDTH, A4_HEIGHT), 'white') for _ in range(total)]
+    for number, page in enumerate(pages, 1):
+        if title:
+            _draw_title(page, title)
+        if total > 1:
+            _draw_page_number(page, number, total)
     for img, (page_index, y) in zip(scaled, positions):
-        while len(pages) <= page_index:
-            pages.append(Image.new('RGB', (A4_WIDTH, A4_HEIGHT), 'white'))
         pages[page_index].paste(img, (MARGIN, y))
 
     pages[0].save(output_pdf_path, save_all=True, append_images=pages[1:])
 
 def images_to_pdf_a4(image_paths, output_pdf_path, left_crop_fraction=0.0,
-                     title=None, line_gap=0):
+                     title=None, line_gap=0, tab_size=None):
     """
     Loads tab-line images and stacks them vertically into an A4 PDF.
 
     ``left_crop_fraction`` trims that fraction off the left of every image except
     the first, removing measures a scrolling video repeats from the previous line
-    (see ``detect_overlap_fraction``). ``title`` and ``line_gap`` are passed
-    through to ``_paginate``.
+    (see ``detect_overlap_fraction``). ``title``, ``line_gap`` and ``tab_size``
+    are passed through to ``_paginate``.
     """
     images = []
     for index, image_path in enumerate(image_paths):
@@ -333,7 +353,7 @@ def images_to_pdf_a4(image_paths, output_pdf_path, left_crop_fraction=0.0,
             cut = int(img.width * left_crop_fraction)
             img = img.crop((cut, 0, img.width, img.height))
         images.append(img)
-    _paginate(images, output_pdf_path, title=title, line_gap=line_gap)
+    _paginate(images, output_pdf_path, title=title, line_gap=line_gap, tab_size=tab_size)
 
 def horizontal_shift(prev_notation, cur_notation):
     """Pixels the tab scrolled left between two frames, plus a match confidence.
@@ -374,7 +394,7 @@ def is_scrolling(notations, min_fraction=0.5, max_samples=40):
                 scrolling += 1
     return tested > 0 and scrolling / tested >= min_fraction
 
-def make_scrolling_pdf(frames, output_pdf_path, title=None, line_gap=0):
+def make_scrolling_pdf(frames, output_pdf_path, title=None, line_gap=0, tab_size=None):
     """Stitches a continuously-scrolling tab into one long strip, then slices it
     into page-width lines. ``frames`` is a list of (path, notation, is_tab)."""
     paths = [f[0] for f in frames]
@@ -405,7 +425,7 @@ def make_scrolling_pdf(frames, output_pdf_path, title=None, line_gap=0):
             pad = np.zeros((height, TARGET_WIDTH - segment.shape[1], 3), dtype=np.uint8)
             segment = np.hstack([segment, pad])
         lines.append(Image.fromarray(cv2.cvtColor(segment, cv2.COLOR_BGR2RGB)))
-    _paginate(lines, output_pdf_path, title=title, line_gap=line_gap)
+    _paginate(lines, output_pdf_path, title=title, line_gap=line_gap, tab_size=tab_size)
 
 def _notation_mse(a, b):
     """MSE between two notation images, zero-padded to a common height."""
@@ -434,7 +454,7 @@ def dedup_threshold(notations):
     return min(8000.0, max(400.0, floor * 4.0))
 
 def make_paged_pdf(frames, output_pdf_path, overlap_fraction,
-                   title=None, line_gap=0):
+                   title=None, line_gap=0, tab_size=None):
     """De-duplicates page-style tab lines and compiles them into a PDF.
     ``frames`` is a list of (path, notation, is_tab)."""
     # Skip blank frames (intros, fades) up front so they neither become pages nor
@@ -464,9 +484,9 @@ def make_paged_pdf(frames, output_pdf_path, overlap_fraction,
         print(f"Trimming {overlap_fraction * 100:.0f}% overlap from the start of each line")
 
     images_to_pdf_a4(use_files, output_pdf_path, left_crop_fraction=overlap_fraction,
-                     title=title, line_gap=line_gap)
+                     title=title, line_gap=line_gap, tab_size=tab_size)
 
-def make_pdf(main_directory, overlap_fraction=None, title=None, line_gap=0):
+def make_pdf(main_directory, overlap_fraction=None, title=None, line_gap=0, tab_size=None):
     """
     Extracts the unique tablature from the cropped frames and compiles a PDF.
 
@@ -476,8 +496,9 @@ def make_pdf(main_directory, overlap_fraction=None, title=None, line_gap=0):
 
     ``overlap_fraction`` only affects paged videos: ``None`` auto-detects the
     repeated overlap, ``0`` disables trimming, and a value in (0, 1) forces it.
-    ``title`` prints a heading on the first page; ``line_gap`` sets the blank
-    space between lines, in 300-DPI pixels.
+    ``title`` prints a heading on every page; ``line_gap`` sets the blank
+    space between lines, in 300-DPI pixels. ``tab_size`` (a staff-line gap in
+    300-DPI pixels) turns on packing: see ``_paginate``.
     """
     directory = os.path.join(main_directory, "tabs")
     output_pdf_path = os.path.join(main_directory, 'output.pdf')
@@ -512,9 +533,9 @@ def make_pdf(main_directory, overlap_fraction=None, title=None, line_gap=0):
 
     if is_scrolling([f[1] for f in frames]):
         print("Detected a continuously-scrolling tab; stitching frames into lines...")
-        make_scrolling_pdf(frames, output_pdf_path, title=title, line_gap=line_gap)
+        make_scrolling_pdf(frames, output_pdf_path, title=title, line_gap=line_gap, tab_size=tab_size)
     else:
         make_paged_pdf(frames, output_pdf_path, overlap_fraction,
-                       title=title, line_gap=line_gap)
+                       title=title, line_gap=line_gap, tab_size=tab_size)
 
     print(f"Output is at {output_pdf_path}")

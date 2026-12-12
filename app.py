@@ -37,6 +37,7 @@ from download_frames import download
 from extract_tab_pics import extract_tab
 from clean_tab import (make_pdf, mm_to_px, preview_first_page,
                        A4_WIDTH, A4_HEIGHT, MARGIN, CONTENT_WIDTH)
+from reflow import analyse as analyse_line
 import app_update
 import ytdlp_runtime
 from version import APP_VERSION
@@ -403,8 +404,12 @@ class App(tk.Tk):
     # Live page preview in the Options section: an A4 sheet drawn to scale.
     PREVIEW_W = 170
     PREVIEW_H = round(PREVIEW_W * A4_HEIGHT / A4_WIDTH)
-    # Height of one tab line (page pixels) assumed until a real crop is known.
+    # Height of one tab line (page pixels) assumed until a real crop is known,
+    # and the gap between its strings (the stand-in draws six strings across
+    # the middle 56% of the line).
     SAMPLE_LINE_PX = 300
+    SAMPLE_SPACING_PX = SAMPLE_LINE_PX * 0.56 / 5
+    DEFAULT_TAB_SIZE_MM = 3.0
 
     def __init__(self):
         super().__init__()
@@ -524,7 +529,7 @@ class App(tk.Tk):
         title_entry = ttk.Entry(controls, textvariable=self.song_title_var)
         title_entry.grid(row=1, column=0, columnspan=2, sticky="ew")
         setup_entry_clipboard(title_entry)
-        ttk.Label(controls, text="Printed at the top of the first page.\n"
+        ttk.Label(controls, text="Printed at the top of every page.\n"
                                  "Empty prints no title.",
                   foreground="#868e96").grid(row=2, column=0, columnspan=2,
                                              sticky="w", pady=(2, 10))
@@ -539,6 +544,22 @@ class App(tk.Tk):
         scale.grid(row=4, column=0, columnspan=2, sticky="ew")
         ttk.Label(controls, text="Blank space added between tab lines.",
                   foreground="#868e96").grid(row=5, column=0, columnspan=2,
+                                             sticky="w", pady=(2, 10))
+
+        self.pack_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(controls, text="Fit more bars on a line", variable=self.pack_var,
+                        command=self._on_pack).grid(row=6, column=0, columnspan=2, sticky="w")
+        ttk.Label(controls, text="Tab size").grid(row=7, column=0, sticky="w", pady=(4, 0))
+        self.tab_size_var = tk.DoubleVar(value=self.DEFAULT_TAB_SIZE_MM)
+        self.tab_size_label = ttk.Label(controls, foreground="#868e96", width=6, anchor="e")
+        self.tab_size_label.grid(row=7, column=1, sticky="e", pady=(4, 0))
+        self.tab_size_scale = ttk.Scale(controls, from_=2, to=5, variable=self.tab_size_var,
+                                        command=self._on_tab_size)
+        self.tab_size_scale.grid(row=8, column=0, columnspan=2, sticky="ew")
+        ttk.Label(controls, text="Shrinks empty space and joins short lines.\n"
+                                 "Tab drawn larger than this string gap is\n"
+                                 "scaled down to it.",
+                  foreground="#868e96").grid(row=9, column=0, columnspan=2,
                                              sticky="w", pady=(2, 0))
         controls.columnconfigure(0, weight=1)
 
@@ -558,9 +579,12 @@ class App(tk.Tk):
         family = tkfont.nametofont("TkDefaultFont").actual("family")
         self._preview_font = tkfont.Font(family=family, size=-6)
         self._sample_line_px = self.SAMPLE_LINE_PX
+        self._sample_spacing_px = self.SAMPLE_SPACING_PX
         self._sample_from_crop = False
+        self._region_image = None
         self.song_title_var.trace_add("write", self._draw_preview)
-        self._draw_preview()
+        self._on_tab_size()
+
 
         box.columnconfigure(0, weight=1)
         return box
@@ -568,6 +592,26 @@ class App(tk.Tk):
     def _on_spacing(self, _value=None):
         self.spacing_label.config(text=f"{round(self.spacing_var.get())} mm")
         self._draw_preview()
+
+    def _on_tab_size(self, _value=None):
+        self.tab_size_label.config(text=f"{self.tab_size_var.get():.1f} mm")
+        self._draw_preview()
+
+    def _on_pack(self):
+        self.tab_size_scale.state(["!disabled"] if self.pack_var.get() else ["disabled"])
+        self._draw_preview()
+
+    def _tab_size_px(self):
+        """The packing setting for make_pdf: a string gap in page pixels, or None."""
+        return mm_to_px(self.tab_size_var.get()) if self.pack_var.get() else None
+
+    def _preview_line_px(self):
+        """Height of one printed line: packing scales oversized tab down."""
+        line_px = self._sample_line_px
+        tab_px = self._tab_size_px()
+        if tab_px and self._sample_spacing_px:
+            line_px = max(1, round(line_px * min(1.0, tab_px / self._sample_spacing_px)))
+        return line_px
 
     def _draw_preview(self, *_):
         """Redraws the page thumbnail from the current title and spacing.
@@ -579,7 +623,7 @@ class App(tk.Tk):
         canvas.delete("all")
         k = self.PREVIEW_W / A4_WIDTH          # page pixels -> thumbnail pixels
         title = self.song_title_var.get().strip() or None
-        line_px = self._sample_line_px
+        line_px = self._preview_line_px()
         title_box, tops = preview_first_page(line_px, title,
                                              mm_to_px(self.spacing_var.get()))
 
@@ -751,6 +795,7 @@ class App(tk.Tk):
         return self._region_bounds
 
     def _open_region(self, image_path):
+        self._region_image = image_path
         self.play_alert()  # small chime so the user notices the pop-up
         RegionSelector(self, image_path, on_done=self._on_region_done)
 
@@ -761,10 +806,22 @@ class App(tk.Tk):
             y0, x0, y1, x1 = bounds
             if x1 > x0 and y1 > y0:
                 self._sample_line_px = max(1, round((y1 - y0) * CONTENT_WIDTH / (x1 - x0)))
+                self._sample_spacing_px = self._crop_spacing(bounds)
                 self._sample_from_crop = True
                 self._draw_preview()
         self._region_bounds = bounds
         self._region_event.set()
+
+    def _crop_spacing(self, bounds):
+        """String gap of the confirmed crop at page scale, or None if unseen."""
+        y0, x0, y1, x1 = bounds
+        try:
+            with Image.open(self._region_image) as frame:
+                line = frame.convert("RGB").crop((x0, y0, x1, y1))
+            line = line.resize((CONTENT_WIDTH, self._sample_line_px), Image.LANCZOS)
+            return analyse_line(line)[3]
+        except Exception:
+            return None
 
     def _browse(self):
         chosen = filedialog.askdirectory(initialdir=self.out_var.get() or os.path.expanduser("~"))
@@ -789,10 +846,11 @@ class App(tk.Tk):
         # touches widgets.
         song_title = self.song_title_var.get().strip() or None
         line_gap = mm_to_px(self.spacing_var.get())
-        threading.Thread(target=self._run, args=(url, base, song_title, line_gap),
+        tab_size = self._tab_size_px()
+        threading.Thread(target=self._run, args=(url, base, song_title, line_gap, tab_size),
                          daemon=True).start()
 
-    def _run(self, url, out_dir, song_title=None, line_gap=0):
+    def _run(self, url, out_dir, song_title=None, line_gap=0, tab_size=None):
         # All the messy intermediate files (video, frames, cropped images) go in a
         # throwaway system-temp folder -- never inside out_dir -- so the user's
         # existing files in out_dir are never cleared or touched.
@@ -811,7 +869,7 @@ class App(tk.Tk):
             self.set_status("🛠  Building PDF…")
             self.set_progress(None)
             print("Removing duplicate, blank and overlapping lines...")
-            make_pdf(work, title=song_title, line_gap=line_gap)
+            make_pdf(work, title=song_title, line_gap=line_gap, tab_size=tab_size)
 
             # A unique name means we only ever ADD to out_dir, never overwrite.
             final_pdf = unique_path(os.path.join(out_dir, safe_filename(title) + " tab.pdf"))
