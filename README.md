@@ -33,6 +33,8 @@ The app checks GitHub for a newer release on startup and downloads it in the bac
 
 Updating needs write access to where the app is installed. A macOS app still running from a read-only Gatekeeper copy will not update itself -- move it to Applications first.
 
+macOS builds before 1.5.2 could not reach GitHub at all (the packaged app could not find the system's certificates), so they never saw an update. If you have one, download 1.5.2 or later from the releases page once; from then on it updates itself.
+
 | 1. Start | 2. Downloading |
 |---|---|
 | ![Start](assets/screenshots/01-ready.png) | ![Downloading](assets/screenshots/02-downloading.png) |
@@ -47,14 +49,15 @@ Updating needs write access to where the app is installed. A macOS app still run
 - Crops every frame to the area you picked
 - Drops duplicate lines and blank frames
 - Trims measures that repeat between lines
-- Joins everything into an A4 PDF, with an optional title and line spacing
+- Cuts the captures at bar lines and joins them end to end, so more bars fit on each line and the PDF has fewer pages (optional)
+- Lays everything out on A4 pages (300 DPI, so they print at true size), with the song title on every page, page numbers, and optional line spacing
 - Keeps itself and its YouTube downloader up to date
 
 ## Development
 
 ### Versioning
 
-`version.py` holds the version (SemVer, `MAJOR.MINOR.PATCH`). To release, bump it and push a matching tag like `v1.2.0`. CI refuses to build a release if the tag and the file disagree.
+`version.py` holds the version (SemVer, `MAJOR.MINOR.PATCH`). Use a PATCH bump for fixes and a MINOR bump for new features. To release, bump it and push a matching tag like `v1.5.2`. CI refuses to build a release if the tag and the file disagree.
 
 ### CI
 
@@ -81,6 +84,24 @@ git config core.hooksPath .githooks
 ```
 
 If a line truly needs Korean, put `allow-hangul` on it.
+
+### Layout code
+
+`clean_tab.py` cleans the captured frames and builds the PDF (`make_pdf`; it handles the A4 pages, titles and page numbers). `reflow.py` does the bar packing behind "Fit more bars on a line": it finds the staff lines and bar lines in each capture, trims faded previews of the next bar at the edges, joins captures with their staffs aligned, and scales tab down to the target size. Packing only crops, joins and rescales the captured pixels.
+
+### Network access
+
+All HTTPS calls (the update check and the yt-dlp update) go through `net.py`, which verifies certificates against the `certifi` bundle. A packaged macOS app cannot rely on the system's certificate paths, so without this every update check failed silently.
+
+### Diagnostics
+
+The app has a few command-line checks, useful for testing a packaged build. Each prints a result and exits without opening the window:
+
+```sh
+GuitarTabParser --selftest                 # OpenCV, Pillow and the bundled yt-dlp load (add a video file to test decoding)
+GuitarTabParser --updatetest               # reach GitHub and report the latest release
+GuitarTabParser --downloadtest "<url>"     # download a video end to end
+```
 
 ### yt-dlp updates
 
