@@ -67,7 +67,7 @@ jobs:
           - os: macos-latest
             asset: GuitarTabParser-mac
           - os: windows-latest
-            asset: GuitarTabParser-windows
+            asset: GuitarTabParser-win64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

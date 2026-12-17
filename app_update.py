@@ -39,8 +39,10 @@ LATEST_RELEASE_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_PAGE_URL = f"https://github.com/{REPO}/releases/latest"
 
 # Which release asset belongs to this platform. The CI names them
-# GuitarTabParser-mac-v1.2.0.zip / GuitarTabParser-windows-v1.2.0.zip.
-ASSET_MARKER = {"darwin": "-mac-", "win32": "-windows-"}
+# GuitarTabParser-mac-v1.6.0.zip / GuitarTabParser-win64-v1.6.0.zip.
+# Windows must not go back to "-windows-": releases up to 1.5.2 look for that
+# name, and would take the bare exe out of a folder zip as their new version.
+ASSET_MARKER = {"darwin": "-mac-", "win32": "-win64-"}
 
 USER_AGENT = f"GuitarTabParser/{APP_VERSION}"
 CHECK_TIMEOUT = 15
@@ -139,6 +141,9 @@ def fetch_latest(timeout=CHECK_TIMEOUT):
                 return {"version": version,
                         "url": asset["browser_download_url"],
                         "name": name}
+        if not is_newer(version):
+            # Nothing to download, so a missing asset is not a failed check.
+            return {"version": version, "url": None, "name": None}
     except Exception:
         return None
     return None
@@ -219,38 +224,45 @@ open "$TARGET"
 rm -rf "$STAGING"
 """
 
-_WIN_HELPER = """@echo off
+_WIN_HELPER = r"""@echo off
 rem Waits for the running app to exit, swaps in the new one, relaunches it.
-rem The app is a folder (--onedir), so this swaps folders, not single files.
-set PID=%~1
-set TARGET=%~2
-set NEW=%~3
-set STAGING=%~4
-set EXE=%~5
+rem Only the exe and _internal are replaced. Anything else in the app folder
+rem may be the user's (saved PDFs, say) and is never touched.
+set "PID=%~1"
+set "TARGET=%~2"
+set "NEW=%~3"
+set "STAGING=%~4"
+set "EXE=%~5"
+set "SYS=%SystemRoot%\System32"
 set /a tries=0
 :wait
-tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul
+"%SYS%\tasklist.exe" /FI "PID eq %PID%" 2>nul | "%SYS%\find.exe" "%PID%" >nul
 if errorlevel 1 goto swap
 set /a tries+=1
 if %tries% GEQ 60 goto swap
-timeout /t 1 /nobreak >nul
+"%SYS%\PING.EXE" -n 2 127.0.0.1 >nul
 goto wait
 :swap
-rem A folder holding a running exe cannot be renamed, so a failure here
-rem means the app is still up: leave it alone and just start it again.
-rem Clear any leftover .old first, or the move below would fail and the
-rem update would quietly never apply.
-rmdir /s /q "%TARGET%.old" >nul 2>&1
-move "%TARGET%" "%TARGET%.old" >nul 2>&1
+del /q "%TARGET%\%EXE%.old" >nul 2>&1
+if exist "%TARGET%\_internal.old" rmdir /s /q "%TARGET%\_internal.old"
+move "%TARGET%\%EXE%" "%TARGET%\%EXE%.old" >nul 2>&1
 if errorlevel 1 goto launch
-xcopy /e /i /y /q "%NEW%" "%TARGET%" >nul
-if errorlevel 1 (
-    rmdir /s /q "%TARGET%" >nul 2>&1
-    move "%TARGET%.old" "%TARGET%" >nul 2>&1
-) else (
-    rmdir /s /q "%TARGET%.old" >nul 2>&1
-)
+move "%TARGET%\_internal" "%TARGET%\_internal.old" >nul 2>&1
+if errorlevel 1 goto restore_exe
+"%SYS%\xcopy.exe" /e /i /y /q "%NEW%\_internal" "%TARGET%\_internal" >nul
+if errorlevel 1 goto restore_all
+copy /y "%NEW%\%EXE%" "%TARGET%\%EXE%" >nul
+if errorlevel 1 goto restore_all
+del /q "%TARGET%\%EXE%.old" >nul 2>&1
+rmdir /s /q "%TARGET%\_internal.old" >nul 2>&1
+goto launch
+:restore_all
+if exist "%TARGET%\_internal" rmdir /s /q "%TARGET%\_internal"
+move "%TARGET%\_internal.old" "%TARGET%\_internal" >nul 2>&1
+:restore_exe
+move /y "%TARGET%\%EXE%.old" "%TARGET%\%EXE%" >nul 2>&1
 :launch
+set PYINSTALLER_RESET_ENVIRONMENT=1
 start "" "%TARGET%\%EXE%"
 rmdir /s /q "%STAGING%" >nul 2>&1
 """
@@ -271,11 +283,14 @@ def apply_update(new_app_path, log=print):
         helper = os.path.join(staging, "apply_update.bat")
         with open(helper, "w", encoding="utf-8") as handle:
             handle.write(_WIN_HELPER)
-        command = ["cmd", "/c", helper, str(os.getpid()), target, new_app_path,
-                   staging, os.path.basename(sys.executable)]
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) \
-            | getattr(subprocess, "DETACHED_PROCESS", 0)
-        subprocess.Popen(command, close_fds=True, creationflags=creationflags)
+        # "call" first: cmd /c strips the outer quotes off a command line that
+        # starts with a quoted path, which a temp folder with a space gives.
+        command = ["cmd", "/c", "call", helper, str(os.getpid()), target,
+                   new_app_path, staging, os.path.basename(sys.executable)]
+        # CREATE_NO_WINDOW alone. With DETACHED_PROCESS added, cmd has no
+        # console and the script dies before it swaps anything.
+        subprocess.Popen(command, close_fds=True, cwd=tempfile.gettempdir(),
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     else:
         helper = os.path.join(staging, "apply_update.sh")
         with open(helper, "w", encoding="utf-8") as handle:

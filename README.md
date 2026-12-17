@@ -33,6 +33,8 @@ The app checks GitHub for a newer release on startup and downloads it in the bac
 
 Updating needs write access to where the app is installed. A macOS app still running from a read-only Gatekeeper copy will not update itself -- move it to Applications first.
 
+Windows builds up to 1.5.2 cannot update themselves. If you have one, download 1.6.0 or later from the releases page once; from then on it updates itself.
+
 macOS builds before 1.5.2 could not reach GitHub at all (the packaged app could not find the system's certificates), so they never saw an update. If you have one, download 1.5.2 or later from the releases page once; from then on it updates itself.
 
 | 1. Start | 2. Downloading |
