@@ -4,10 +4,15 @@ REM  Builds the Windows exe. Requires Python 3.10+ on PATH (sys.stdlib_module_na
 REM  needs 3.10+).
 REM
 REM  Two build modes:
-REM    build_windows.bat            -> dev build (GuitarTabParserDev.exe,
+REM    build_windows.bat            -> dev build (dist\GuitarTabParserDev\,
 REM                                    verbose Details log box)
-REM    set RELEASE=1 first          -> release build (GuitarTabParser.exe,
+REM    set RELEASE=1 first          -> release build (dist\GuitarTabParser\,
 REM                                    no Details box; logs go to a file)
+REM
+REM  The app ships as a folder (PyInstaller --onedir), not a single exe:
+REM  onefile unpacks ~84MB to a temp dir on every launch, which takes many
+REM  seconds with no visible sign the app is starting -- it reads as "it
+REM  didn't open" and users click again. onedir starts at once.
 REM
 REM  yt-dlp is NOT frozen into the exe: it ships as a wheel data file,
 REM  is extracted to %LOCALAPPDATA% on first run, and auto-updates from
@@ -59,7 +64,7 @@ REM references, and PyInstaller would otherwise prune them.
 for /f "delims=" %%A in ('python -c "import sys; skip={'antigravity','this','idlelib','turtledemo','turtle','test'}; print(' '.join('--hidden-import='+m for m in sys.stdlib_module_names if not m.startswith('_') and m not in skip))"') do set "STDLIB_HIDDEN=%%A"
 
 pushd "%BUILDDIR%\src"
-python -m PyInstaller --noconfirm --onefile --windowed --name %NAME% ^
+python -m PyInstaller --noconfirm --onedir --windowed --name %NAME% ^
   --icon "%BUILDDIR%\src\app.ico" ^
   --exclude-module yt_dlp ^
   --add-data "%BUILDDIR%\src\ytdlp.whl;." ^
@@ -76,12 +81,14 @@ python -m PyInstaller --noconfirm --onefile --windowed --name %NAME% ^
 popd
 
 if not exist "dist" mkdir "dist"
-copy /y "%BUILDDIR%\dist\%NAME%.exe" "dist\%NAME%.exe" >nul
+if exist "dist\%NAME%" rmdir /s /q "dist\%NAME%"
+xcopy /e /i /y /q "%BUILDDIR%\dist\%NAME%" "dist\%NAME%" >nul || goto :err
 
 echo.
 echo ============================================================
-echo  Done!  Your app is here:  dist\%NAME%.exe
-echo  Share that single .exe file. Nothing else is needed.
+echo  Done!  Your app is here:  dist\%NAME%\%NAME%.exe
+echo  Share the whole dist\%NAME% folder - the exe needs the files
+echo  next to it. Zip the folder to hand it to someone.
 echo ============================================================
 pause
 exit /b 0

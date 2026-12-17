@@ -56,13 +56,36 @@ def is_newer(candidate, current=APP_VERSION):
     return version_key(candidate) > version_key(current)
 
 
-def installed_app_path():
-    """The file or bundle a new version has to replace, or None when running
-    from source.
+def onedir_app_folder(exe):
+    """The app's own folder holding `exe`, or None when there is not one.
 
-    macOS ships a GuitarTabParser.app folder (PyInstaller --onedir), so the
-    thing to swap is the bundle that contains sys.executable, not the binary
-    inside it. Windows ships one .exe, which is sys.executable itself.
+    A PyInstaller --onedir app is a folder named after the exe with an
+    _internal beside it. Nothing else may be claimed as the app's own
+    folder: code that replaces the app, or writes next to it, would
+    otherwise act on whatever folder the exe happened to land in -- the
+    Desktop, if someone unzipped it loose there.
+    """
+    folder = os.path.dirname(os.path.abspath(exe))
+    name = os.path.splitext(os.path.basename(exe))[0]
+    if (os.path.basename(folder).lower() == name.lower()
+            and os.path.isdir(os.path.join(folder, "_internal"))):
+        return folder
+    return None
+
+
+def installed_app_path():
+    """The folder a new version has to replace, or None when running from
+    source or from a layout we must not touch.
+
+    Both platforms ship a folder (PyInstaller --onedir): on macOS the
+    GuitarTabParser.app bundle around sys.executable, on Windows the
+    GuitarTabParser folder holding the exe and PyInstaller's _internal.
+
+    Windows has no bundle marker, so the folder is claimed only when it is
+    named after the app and holds _internal. Someone who unzipped the app
+    loose into their Desktop would otherwise have the Desktop itself taken
+    for the app -- and replaced. There this returns None, and the app offers
+    a download link instead of updating itself.
     """
     if not getattr(sys, "frozen", False):
         return None
@@ -73,7 +96,7 @@ def installed_app_path():
             if part.endswith(".app"):
                 return os.sep.join(parts[:i + 1])
         return None
-    return exe
+    return onedir_app_folder(exe)
 
 
 def can_self_update():
@@ -172,8 +195,8 @@ def stage_update(release, on_progress=None, log=print):
                 if entry.endswith(".app"):
                     return os.path.join(root, entry)
         else:
-            for entry in files:
-                if entry.lower().endswith(".exe"):
+            for entry in dirs:
+                if os.path.isdir(os.path.join(root, entry, "_internal")):
                     return os.path.join(root, entry)
     raise RuntimeError("The downloaded update did not contain the app.")
 
@@ -198,10 +221,12 @@ rm -rf "$STAGING"
 
 _WIN_HELPER = """@echo off
 rem Waits for the running app to exit, swaps in the new one, relaunches it.
+rem The app is a folder (--onedir), so this swaps folders, not single files.
 set PID=%~1
 set TARGET=%~2
 set NEW=%~3
 set STAGING=%~4
+set EXE=%~5
 set /a tries=0
 :wait
 tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul
@@ -211,14 +236,22 @@ if %tries% GEQ 60 goto swap
 timeout /t 1 /nobreak >nul
 goto wait
 :swap
-move /y "%TARGET%" "%TARGET%.old" >nul
-copy /y "%NEW%" "%TARGET%" >nul
+rem A folder holding a running exe cannot be renamed, so a failure here
+rem means the app is still up: leave it alone and just start it again.
+rem Clear any leftover .old first, or the move below would fail and the
+rem update would quietly never apply.
+rmdir /s /q "%TARGET%.old" >nul 2>&1
+move "%TARGET%" "%TARGET%.old" >nul 2>&1
+if errorlevel 1 goto launch
+xcopy /e /i /y /q "%NEW%" "%TARGET%" >nul
 if errorlevel 1 (
-    move /y "%TARGET%.old" "%TARGET%" >nul
+    rmdir /s /q "%TARGET%" >nul 2>&1
+    move "%TARGET%.old" "%TARGET%" >nul 2>&1
 ) else (
-    del /q "%TARGET%.old" >nul 2>&1
+    rmdir /s /q "%TARGET%.old" >nul 2>&1
 )
-start "" "%TARGET%"
+:launch
+start "" "%TARGET%\%EXE%"
 rmdir /s /q "%STAGING%" >nul 2>&1
 """
 
@@ -238,7 +271,8 @@ def apply_update(new_app_path, log=print):
         helper = os.path.join(staging, "apply_update.bat")
         with open(helper, "w", encoding="utf-8") as handle:
             handle.write(_WIN_HELPER)
-        command = ["cmd", "/c", helper, str(os.getpid()), target, new_app_path, staging]
+        command = ["cmd", "/c", helper, str(os.getpid()), target, new_app_path,
+                   staging, os.path.basename(sys.executable)]
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) \
             | getattr(subprocess, "DETACHED_PROCESS", 0)
         subprocess.Popen(command, close_fds=True, creationflags=creationflags)

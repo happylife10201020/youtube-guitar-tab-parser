@@ -6,7 +6,7 @@ Turns a scrolling YouTube guitar tab video into a single PDF.
 
 Download the zip for your OS from the [latest release](https://github.com/happylife10201020/youtube-guitar-tab-parser/releases/latest) and unzip it.
 
-Windows: run `GuitarTabParser.exe`. Windows may warn that the app is unsigned. Click "More info", then "Run anyway".
+Windows: unzipping gives a `GuitarTabParser` folder. Run `GuitarTabParser.exe` inside it, and keep the folder together -- the exe needs the files beside it. Windows may warn that the app is unsigned. Click "More info", then "Run anyway".
 
 macOS: run `GuitarTabParser.app`. If macOS blocks it, control-click the app and choose Open.
 
@@ -118,8 +118,8 @@ The icon is drawn by `tools/make_icon.py`, which writes `assets/icon/` (`app.icn
 Windows (Python 3.10+):
 
 ```bat
-build_windows.bat                    :: dev build   -> dist\GuitarTabParserDev.exe
-set RELEASE=1 && build_windows.bat   :: release     -> dist\GuitarTabParser.exe
+build_windows.bat                    :: dev build   -> dist\GuitarTabParserDev\
+set RELEASE=1 && build_windows.bat   :: release     -> dist\GuitarTabParser\
 ```
 
 macOS (must run on a Mac; PyInstaller cannot cross-build):

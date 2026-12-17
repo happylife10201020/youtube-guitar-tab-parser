@@ -7,9 +7,9 @@ saves a PDF named after the video into a `tabs` folder next to the app (existing
 files there are left untouched). All intermediate files (video, frames, cropped
 images) are deleted automatically.
 
-Packaged into a single-file app with PyInstaller (see build_windows.bat for
-Windows, build_mac.sh for macOS), so the person you share it with does not
-need Python or any setup.
+Packaged with PyInstaller into a self-contained app folder (see
+build_windows.bat for Windows, build_mac.sh for macOS), so the person you
+share it with does not need Python or any setup.
 """
 
 import os
@@ -52,16 +52,17 @@ except ImportError:
 
 
 def app_base_dir():
-    """Folder the app lives in: next to the .exe on Windows, next to the .app
-    bundle on macOS, else the source dir.
+    """Folder the app lives in: beside the app folder, or the source dir.
 
-    On Windows, sys.executable is the .exe itself, so its directory is already
-    "next to the app". On macOS, PyInstaller's --windowed build is wrapped in a
-    GuitarTabParser.app bundle, so sys.executable actually points three levels
-    deep inside it (GuitarTabParser.app/Contents/MacOS/GuitarTabParser) -- using
-    its directory as-is would put the `tabs` folder inside the bundle instead of
-    next to it. Climb out of the bundle so it lands beside the .app, matching
-    Windows behavior and what the README promises.
+    Both builds are folders (PyInstaller --onedir) and sys.executable points
+    inside them: GuitarTabParser/GuitarTabParser.exe on Windows,
+    GuitarTabParser.app/Contents/MacOS/GuitarTabParser on macOS. Taking that
+    directory as-is would bury the `tabs` folder inside the app, so climb out
+    on both and PDFs land beside it, which is what the README promises.
+
+    An app unzipped loose (exe and _internal dropped straight into, say, the
+    Desktop) has no folder of its own to climb out of, so the exe's own
+    directory is used -- which is already the right place.
     """
     if getattr(sys, "frozen", False):
         exe_dir = os.path.dirname(os.path.abspath(sys.executable))
@@ -70,6 +71,9 @@ def app_base_dir():
             for i, part in enumerate(parts):
                 if part.endswith(".app"):
                     return os.sep.join(parts[:i]) or os.sep
+        own = app_update.onedir_app_folder(sys.executable)
+        if own:
+            return os.path.dirname(own)
         return exe_dir
     return os.path.dirname(os.path.abspath(__file__))
 

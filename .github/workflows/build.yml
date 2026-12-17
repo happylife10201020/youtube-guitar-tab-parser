@@ -134,11 +134,12 @@ jobs:
           # future version) may need modules the app itself never references.
           STDLIB_HIDDEN=$(python -c "import sys; skip={'antigravity','this','idlelib','turtledemo','turtle','test'}; print(' '.join('--hidden-import='+m for m in sys.stdlib_module_names if not m.startswith('_') and m not in skip))")
           SEP=":"; [[ "$RUNNER_OS" == "Windows" ]] && SEP=";"
-          # Windows ships one .exe, so onefile. On macOS the .app is already a
-          # folder, and onefile would make it unpack ~200MB to a temp dir on
+          # onedir on both. onefile unpacks the whole app to a temp dir on
           # every launch -- many seconds with no visible sign the app is
-          # starting, which reads as "it didn't open". onedir starts at once.
-          MODE="--onedir"; [[ "$RUNNER_OS" == "Windows" ]] && MODE="--onefile"
+          # starting, which reads as "it didn't open" and makes people click
+          # again. onedir starts at once. macOS needs it anyway: a .app is
+          # already a folder.
+          MODE="--onedir"
           ICON="assets/icon/app.icns"; [[ "$RUNNER_OS" == "Windows" ]] && ICON="assets/icon/app.ico"
           python -m PyInstaller --noconfirm $MODE --windowed --name "${{ steps.mode.outputs.name }}" \
             --icon "$ICON" \
@@ -164,7 +165,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          "dist/${{ steps.mode.outputs.name }}.exe" --selftest || [[ $? == 0 ]]
+          "dist/${{ steps.mode.outputs.name }}/${{ steps.mode.outputs.name }}.exe" --selftest
 
       - name: Package (macOS)
         if: runner.os == 'macOS'
@@ -176,7 +177,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Compress-Archive -Path "dist/${{ steps.mode.outputs.name }}.exe" -DestinationPath "${{ steps.asset.outputs.zip }}"
+          # Archive the folder itself, so the zip holds <AppName>/<AppName>.exe
+          # plus _internal -- the shape app_update.py swaps in.
+          Compress-Archive -Path "dist/${{ steps.mode.outputs.name }}" -DestinationPath "${{ steps.asset.outputs.zip }}"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
